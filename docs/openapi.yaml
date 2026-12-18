@@ -1,0 +1,128 @@
+openapi: 3.0.3
+info:
+  title: NOQTA API
+  version: 1.0.0
+  description: Parcel pickup-point delivery platform. See API.md for conventions.
+servers:
+  - url: https://api.noqta.example/v1
+security:
+  - bearerAuth: []
+paths:
+  /pickup-points:
+    get:
+      summary: Nearest pickup points with capacity
+      parameters:
+        - { name: lat, in: query, required: true, schema: { type: number } }
+        - { name: lon, in: query, required: true, schema: { type: number } }
+        - { name: radius_km, in: query, schema: { type: number, default: 10 } }
+      responses:
+        '200': { description: List of pickup points }
+  /shipments:
+    post:
+      summary: Create shipment (sender)
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [origin_pickup_id, destination_pickup_id, recipient_name, recipient_phone]
+              properties:
+                origin_pickup_id: { type: string, format: uuid }
+                destination_pickup_id: { type: string, format: uuid }
+                recipient_name: { type: string }
+                recipient_phone: { type: string, example: "+9665xxxxxxxx" }
+                weight_grams: { type: integer, minimum: 1 }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Shipment' } } } }
+        '409': { description: Idempotency key reused with different payload }
+  /shipments/{id}:
+    get:
+      summary: Get shipment
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Shipment, content: { application/json: { schema: { $ref: '#/components/schemas/Shipment' } } } }
+        '404': { description: Not found or not yours }
+  /shipments/{id}/events:
+    get:
+      summary: Shipment timeline
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 100, default: 50 } }
+      responses:
+        '200': { description: Page of events }
+    post:
+      summary: Apply lifecycle event (role-checked, idempotent)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_state]
+              properties:
+                to_state:
+                  type: string
+                  enum: [dropped_off, assigned, in_transit, ready_for_pickup,
+                         delivered, failed_delivery, returned, cancelled]
+                expected_version: { type: integer }
+                reason_code: { type: string }
+      responses:
+        '200': { description: Applied (or duplicate), content: { application/json: { schema: { $ref: '#/components/schemas/Shipment' } } } }
+        '403': { description: Role may not perform this transition }
+        '409': { description: Invalid transition or version conflict }
+        '422': { description: Validation error }
+  /shipments/{id}/verify-pickup:
+    post:
+      summary: Verify recipient pickup code (operator) -> delivered
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pickup_code]
+              properties:
+                pickup_code: { type: string }
+      responses:
+        '200': { description: Delivered }
+        '403': { description: Invalid or expired pickup code }
+        '429': { description: Too many attempts }
+  /track/{tracking_code}:
+    get:
+      summary: Public tracking (rate-limited, no PII)
+      security: []
+      parameters:
+        - { name: tracking_code, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: State and coarse timeline }
+        '404': { description: Unknown tracking code }
+        '429': { description: Rate limited }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Shipment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tracking_code: { type: string }
+        state:
+          type: string
+          enum: [created, dropped_off, assigned, in_transit, ready_for_pickup,
+                 delivered, failed_delivery, returned, cancelled]
+        version: { type: integer }
+        origin_pickup_id: { type: string, format: uuid }
+        destination_pickup_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
